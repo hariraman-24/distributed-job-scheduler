@@ -41,29 +41,10 @@ The Distributed Job Scheduler is a production-inspired, highly concurrent, and d
     \large\url{https://github.com/hariraman-24/distributed-job-scheduler}
 \end{center}
 
-\vspace{0.5cm}
-\begin{table}[h]
-\centering
-\caption{System Implementation Metrics}
-\vspace{0.2cm}
-\begin{tabular}{lp{11cm}}
-\toprule
-\textbf{Core Component} & \textbf{Tech Stack \& Library Choice} \\
-\midrule
-Backend REST API & Python HTTP Server, ThreadingHTTPServer, JSON transport \\
-Queue Database & SQLite (WAL Mode enabled, Foreign Keys & Indices) \\
-Worker Daemon & Multi-threaded Runtime, Polling and Heartbeat loops \\
-Operations UI & Static Single Page Application (HTML, CSS, JS) \\
-Reliability Tools & Idempotency checks, Lease expiration checks, Task dependencies \\
-Testing Framework & Unit & Integration test suite via Python \texttt{unittest} \\
-\bottomrule
-\end{tabular}
-\end{table}
-
 \newpage
 
 \section{System Architecture}
-The system architecture separates front-end console events, JSON HTTP routes, durable database changes, and back-end daemon polling.
+The system architecture separates concerns strictly between input layers (Dashboard/API handlers), business and state machine transition rules (SchedulerRepository), persistence layers (SQLite WAL), and worker runtimes.
 
 \vspace{0.8cm}
 \begin{center}
@@ -98,45 +79,122 @@ The system architecture separates front-end console events, JSON HTTP routes, du
 
 \newpage
 
-\section{Job Lifecycle}
-Jobs move through a set of state machine steps to guarantee durability and at-least-once execution.
+\section{Database Schema \& Design}
 
-\vspace{0.5cm}
+\subsection{Entity Relationship (ER) Diagram}
+Below is the relational mapping representing the data structures defined in \texttt{scheduler/schema.sql}.
+
+\vspace{0.8cm}
 \begin{center}
-\begin{tikzpicture}[node distance=1.5cm, auto,
-    state/.style={circle, draw, fill=gray!5, text width=2.0cm, text centered, minimum height=1cm, font=\scriptsize},
-    line/.style={draw, -latex, thick}]
-    
-    \node [state] (queued) {Queued};
-    \node [state, right=1.2cm of queued] (claimed) {Claimed};
-    \node [state, right=1.2cm of claimed] (running) {Running};
-    \node [state, above right=1cm and 1cm of running] (comp) {Completed};
-    \node [state, below right=1cm and 1cm of running] (retry) {Scheduled\\(Retry)};
-    \node [state, below=1.5cm of retry] (dlq) {Dead Letter};
-    
-    \path [line] (queued) -- (claimed);
-    \path [line] (claimed) -- (running);
-    \path [line] (running) -- (comp);
-    \path [line] (running) -- (retry);
-    \path [line] (retry) -- (queued);
-    \path [line] (retry) -- (dlq);
-    \path [line] (claimed) edge[bend right=30] node[above, font=\tiny] {Lease Expire} (queued);
+\begin{tikzpicture}[node distance=1.3cm, auto,
+    entity/.style={rectangle, draw, fill=gray!10, text width=2.5cm, text centered, minimum height=0.6cm, font=\scriptsize},
+    rel/.style={draw, thick, -}
+]
+    \node [entity] (org) {Organizations};
+    \node [entity, right=1.5cm of org] (proj) {Projects};
+    \node [entity, right=1.5cm of proj] (q) {Queues};
+    \node [entity, below=1.5cm of q] (job) {Jobs};
+    \node [entity, below left=1.5cm and 0.5cm of job] (exec) {Job Executions};
+    \node [entity, below=1.5cm of job] (log) {Job Logs};
+    \node [entity, below right=1.5cm and 0.5cm of job] (dlq) {Dead Letter Queue};
+
+    \path [rel] (org) -- node[above, font=\tiny] {1:N} (proj);
+    \path [rel] (proj) -- node[above, font=\tiny] {1:N} (q);
+    \path [rel] (q) -- node[left, font=\tiny] {1:N} (job);
+    \path [rel] (job) -- node[left, font=\tiny] {1:N} (exec);
+    \path [rel] (job) -- node[left, font=\tiny] {1:N} (log);
+    \path [rel] (job) -- node[right, font=\tiny] {1:1} (dlq);
 \end{tikzpicture}
 \end{center}
-\vspace{0.5cm}
+\vspace{0.8cm}
 
+\subsection{Database Normalization}
+The database is structured in **Third Normal Form (3NF)** to avoid redundancy and anomalies:
 \begin{itemize}
-    \item \textbf{Blocked:} Job depends on parent jobs that are not yet \texttt{completed}.
-    \item \textbf{Queued / Scheduled:} Job is ready to be claimed or has a delayed target run time.
-    \item \textbf{Claimed:} Job is locked by a worker with an active lease time.
-    \item \textbf{Running:} Job is currently being processed by a worker thread.
-    \item \textbf{Completed:} Job succeeded, execution records are logged, and child dependencies are unblocked.
-    \item \textbf{Dead Letter (DLQ):} Job failed repeatedly, exhausted all retries, and resides in the DLQ for review.
+    \item **Tenancy Normalization:** Organizations and projects are split. One organization can contain multiple isolated projects. Projects, in turn, own queues and cron schedules independently.
+    \item **Job \& Execution Split:** Execution metadata (logs, attempt counters, duration, error state) is normalized out of the core \texttt{jobs} table into separate \texttt{job_executions} and \texttt{job_logs} tables. This keeps the \texttt{jobs} table slim and index-compact, maximizing the speed of the worker polling queries.
+    \item **Payload Serialization:** Job arguments are serialized as JSON strings in the \texttt{payload_json} column. This maintains structured normalization since payload parameters are arbitrary and executor-specific.
 \end{itemize}
+
+\subsection{Primary & Foreign Keys and Cascading Behavior}
+* **Primary Keys:** Every table uses a primary key (usually \texttt{INTEGER PRIMARY KEY AUTOINCREMENT} or a UUID string for workers) to guarantee entity integrity.
+* **Foreign Keys & Cascades:**
+  * **\texttt{ON DELETE CASCADE}:** Enforced on all parent-child relationships (e.g. Projects to Queues, Queues to Jobs, Jobs to Executions/Logs/DLQ). When a project or job is deleted, all dependent execution history and settings are purged automatically.
+  * **\texttt{ON DELETE SET NULL}:** Enforced on reference lookups (e.g. \texttt{locked_by} referencing \texttt{workers(id)} or \texttt{created_by} referencing \texttt{users(id)}). If a worker process stops or a user is removed, the historic execution record is preserved, resetting the lock metadata.
+
+\subsection{Indexes & Constraints}
+To support high-throughput polling and prevent double-execution, the schema enforces the following indexes:
+\begin{enumerate}
+    \item \textbf{\texttt{idx_jobs_claimable(queue_id, status, run_at, priority, created_at)}:} A composite index designed specifically for worker polling. It allows the database to retrieve ready-to-execute jobs instantly without scanning historical or completed task records.
+    \item \textbf{Unique Constraint \texttt{UNIQUE(queue_id, idempotency_key)}:} Enforces idempotency at the database engine level, preventing clients from submitting duplicate workloads to the same queue.
+    \item \textbf{\texttt{idx_jobs_locked(status, lock_expires_at)}:} Facilitates fast checking of active job leases to recover expired workers.
+    \item \textbf{\texttt{idx_schedules_due(enabled, next_run_at)}:} Used by the cron engine to quickly find due schedules.
+\end{enumerate}
 
 \newpage
 
-\section{Demonstration \& Operations Guide}
+\section{Core Configuration and tenancy}
+
+\subsection{Organization/Project Tenancy Relationship}
+The platform enforces a hierarchical tenancy structure:
+\begin{itemize}
+    \item **Organizations:** Act as the root billing and structural unit. Users belong to organizations via a join table (\texttt{memberships}).
+    \item **Projects:** Represent logical groups of work (e.g., "E-Commerce Production", "Data Analytics Staging"). A project belongs to a single organization.
+    \item **Queue Namespacing:** Queues belong to projects. A queue name must be unique within a project (\texttt{UNIQUE(project_id, name)}), allowing different projects within the same organization to run duplicate queue names without conflict.
+\end{itemize}
+
+\subsection{Queue Configuration Settings}
+Each queue has customizable attributes to control workflow throttling:
+\begin{itemize}
+    \item \textbf{Priority:} Determines the polling order. Workers claim jobs from higher-priority queues before looking at lower-priority ones.
+    \item \textbf{Concurrency Limit:} Caps the maximum number of jobs that can be actively claimed or executed by workers concurrently for this queue.
+    \item \textbf{Rate Limit Per Minute:} Throttles the maximum throughput of jobs dispatched per minute using token bucket algorithms.
+    \item \textbf{Paused State:} A boolean switch. If set, workers immediately stop claiming from this queue.
+\end{itemize}
+
+\subsection{Authentication & Authorization Model}
+* **Credential Protection:** User passwords are secured using salted SHA256 hashes generated in [security.py](file:///h:/codity/scheduler/security.py).
+* **JWT Access Tokens:** Successful authentication generates a signed JWT token containing claims (\texttt{sub} for user ID, \texttt{email}, \texttt{role}, and expiration timestamp).
+* **Authorization Checks:** The REST API intercepts incoming requests, extracts the JWT from the \texttt{Authorization: Bearer <token>} header, and validates the claims. Users are categorized into roles: \texttt{owner}, \texttt{admin}, \texttt{member}, and \texttt{viewer}, which govern project administration capabilities.
+
+\newpage
+
+\section{API Specifications}
+
+\subsection{Pagination & Filtering design}
+* **Jobs Filtering:** The \texttt{GET /api/jobs} endpoint accepts optional query parameters to filter tasks by \texttt{project_id}, \texttt{queue_id}, and \texttt{status} (e.g. \texttt{queued}, \texttt{running}, \texttt{dead_letter}).
+* **Offset Pagination:** Pagination is supported via \texttt{page} (1-indexed) and \texttt{page_size} parameters. The backend calculates offsets dynamically to paginate query outputs.
+
+\subsection{Endpoint Summary}
+\begin{table}[h]
+\centering
+\begin{tabular}{lllp{6cm}}
+\toprule
+\textbf{Method} & \textbf{Endpoint} & \textbf{Auth} & \textbf{Description} \\
+\midrule
+POST & /api/auth/register & None & Creates a user, organization, default project. \\
+POST & /api/auth/login & None & Authenticates credentials, returns JWT token. \\
+GET & /api/projects & JWT & Lists projects within the user's tenancy. \\
+POST & /api/projects & JWT & Creates a project. \\
+GET & /api/projects/\{id\}/queues & JWT & Lists queues in a project with active stats. \\
+POST & /api/projects/\{id\}/queues & JWT & Creates a queue with concurrency and limits. \\
+PATCH & /api/queues/\{id\} & JWT & Updates queue configurations dynamically. \\
+POST & /api/queues/\{id\}/pause & JWT & Pauses a queue. \\
+POST & /api/queues/\{id\}/resume & JWT & Resumes a queue. \\
+POST & /api/queues/\{id\}/jobs & JWT & Enqueues a job (immediate, delayed, recurring). \\
+POST & /api/queues/\{id\}/jobs/batch & JWT & Submits multiple jobs. \\
+GET & /api/jobs & JWT & Paginated list of jobs with status filter. \\
+GET & /api/jobs/\{id\} & JWT & Inspects job, executions list, and logs. \\
+POST & /api/jobs/\{id\}/retry & JWT & Re-enqueues dead-letter jobs. \\
+GET & /api/workers & JWT & Lists registered worker nodes and heartbeats. \\
+GET & /api/metrics/summary & JWT & Returns throughput and backlog metrics. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\newpage
+
+\section{Demonstration & Operations Guide}
 Follow this guide to initialize, run, and verify the scheduler's operations console.
 
 \subsection{Phase 1: Database Initialization}
