@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+ <meta charset="utf-8" />
+ <meta name="viewport" content="width=device-width, initial-scale=1" />
+ <title>Distributed Job Scheduler</title>
+ <link rel="stylesheet" href="/static/styles.css" />
+ </head>
+ <body>
+ <main class="shell">
+ <aside class="sidebar">
+ <div class="brand">
+ <div class="mark">S</div>
+ <div>
+ <strong>Scheduler</strong>
+ <span>Operations Console</span>
+ </div>
+ </div>
+ <label class="field">
+ <span>Project</span>
+ <select id="projectSelect"></select>
+ </label>
+ <label class="field">
+ <span>Queue</span>
+ <select id="queueSelect"></select>
+ </label>
+ <div class="nav">
+ <button class="nav-button active" data-view="overview">Overview</button>
+ <button class="nav-button" data-view="jobs">Jobs</button>
+ <button class="nav-button" data-view="workers">Workers</button>
+ <button class="nav-button" data-view="config">Config</button>
+ </div>
+ <button id="logoutButton" class="ghost">Sign out</button>
+ </aside>
+ 
+ <section class="workspace">
+ <header class="topbar">
+ <div>
+ <p class="eyebrow">Distributed job scheduler</p>
+ <h1 id="pageTitle">Queue Health</h1>
+ </div>
+ <div class="actions">
+ <button id="refreshButton" class="icon-button" title="Refresh" aria-label="Refresh">&#8635;</button>
+ <button id="newJobButton">New Job</button>
+ </div>
+ </header>
+ 
+ <section id="authPanel" class="auth-panel">
+ <div class="auth-card">
+ <h2>Sign in</h2>
+ <div class="auth-grid">
+ <label class="field"><span>Email</span><input id="email" value="admin@example.com" /></label>
+ <label class="field"><span>Password</span><input id="password" type="password" value="ChangeMe123!" /></label>
+ </div>
+ <div class="auth-actions">
+ <button id="loginButton">Sign in</button>
+ <button id="registerButton" class="secondary">Register</button>
+ </div>
+ <p id="authMessage" class="message"></p>
+ </div>
+ </section>
+ 
+ <section id="appPanel" class="hidden">
+ <section class="command-center">
+ <div class="command-main">
+ <div>
+ <p class="eyebrow">Control plane</p>
+ <h2>Live Operations</h2>
+ </div>
+ <div class="command-actions">
+ <button id="probeButton">Run Probe</button>
+ <button id="batchButton" class="secondary">Batch Jobs</button>
+ <button id="queueToggleButton" class="secondary">Pause Queue</button>
+ <button id="retryAllButton" class="secondary">Retry DLQ</button>
+ <button id="curlButton" class="secondary">Copy API Call</button>
+ </div>
+ </div>
+ <div class="signal-grid">
+ <article class="signal"><span>Queue</span><strong id="signalQueue">-</strong></article>
+ <article class="signal"><span>Backlog</span><strong id="signalBacklog">0</strong></article>
+ <article class="signal"><span>Workers</span><strong id="signalWorkers">0</strong></article>
+ <article class="signal"><span>Updated</span><strong id="signalUpdated">-</strong></article>
+ </div>
+ </section>
+ 
+ <div id="overviewView" class="view active">
+ <div class="metric-grid">
+ <article class="metric"><span>Queued</span><strong id="metricQueued">0</strong></article>
+ <article class="metric"><span>Running</span><strong id="metricRunning">0</strong></article>
+ <article class="metric"><span>Completed</span><strong id="metricCompleted">0</strong></article>
+ <article class="metric danger"><span>Dead letters</span><strong id="metricDead">0</strong></article>
+ </div>
+ <div class="split">
+ <section class="panel">
+ <div class="panel-head"><h2>Queues</h2><button id="pauseButton" class="secondary">Pause</button></div>
+ <div id="queueList" class="queue-list"></div>
+ </section>
+ <section class="panel">
+ <div class="panel-head"><h2>Throughput</h2><span id="workerCount" class="pill">0 workers</span></div>
+ <div id="throughputBars" class="bars"></div>
+ </section>
+ </div>
+ </div>
+ 
+ <div id="jobsView" class="view">
+ <section class="panel">
+ <div class="panel-head job-head">
+ <h2>Job Explorer</h2>
+ <div class="job-tools">
+ <label class="field compact"><span>Search</span><input id="jobSearch" placeholder="ID, type, queue" /></label>
+ <label class="field compact"><span>Status</span>
+ <select id="statusFilter">
+ <option value="">All statuses</option>
+ <option>queued</option>
+ <option>scheduled</option>
+ <option>blocked</option>
+ <option>running</option>
+ <option>completed</option>
+ <option>dead_letter</option>
+ </select>
+ </label>
+ </div>
+ </div>
+ <div class="table-wrap">
+ <table>
+ <thead><tr><th>ID</th><th>Type</th><th>Status</th><th>Queue</th><th>Attempts</th><th>Run At</th><th></th></tr></thead>
+ <tbody id="jobsTable"></tbody>
+ </table>
+ </div>
+ </section>
+ <section class="panel logs-panel">
+ <div class="panel-head"><h2>Execution Logs</h2><span id="selectedJobLabel" class="pill">No job selected</span></div>
+ <div id="logs" class="logs"></div>
+ </section>
+ </div>
+ 
+ <div id="workersView" class="view">
+ <section class="panel">
+ <div class="panel-head"><h2>Workers</h2><span class="pill">Heartbeat stream</span></div>
+ <div id="workerList" class="worker-list"></div>
+ </section>
+ </div>
+ 
+ <div id="configView" class="view">
+ <div class="split">
+ <section class="panel">
+ <div class="panel-head"><h2>Queue Configuration</h2></div>
+ <form id="queueForm" class="form-grid">
+ <label class="field"><span>Name</span><input name="name" /></label>
+ <label class="field"><span>Priority</span><input name="priority" type="number" /></label>
+ <label class="field"><span>Concurrency</span><input name="concurrency_limit" type="number" min="1" /></label>
+ <label class="field"><span>Rate/min</span><input name="rate_limit_per_minute" type="number" min="1" /></label>
+ <button>Save Queue</button>
+ </form>
+ </section>
+ <section class="panel">
+ <div class="panel-head"><h2>Dead Letter Queue</h2></div>
+ <div id="deadLetters" class="dead-list"></div>
+ </section>
+ </div>
+ </div>
+ </section>
+ </section>
+ </main>
+ 
+ <dialog id="jobDialog">
+ <form method="dialog" class="dialog-body">
+ <div class="panel-head"><h2>Create Job</h2><button value="cancel" class="icon-button" aria-label="Close">&times;</button></div>
+ <div class="form-grid">
+ <label class="field"><span>Type</span><input id="jobType" value="echo" /></label>
+ <label class="field"><span>Mode</span><select id="jobMode"><option>immediate</option><option>delayed</option><option>scheduled</option><option>recurring</option></select></label>
+ <label class="field"><span>Delay seconds</span><input id="delaySeconds" type="number" min="0" value="0" /></label>
+ <label class="field"><span>Run at</span><input id="runAt" placeholder="2026-07-04T10:30:00Z" /></label>
+ <label class="field"><span>Cron</span><input id="cron" placeholder="*/5 * * * *" /></label>
+ <label class="field wide"><span>Payload JSON</span><textarea id="payload">{ "message": "hello" }</textarea></label>
+ </div>
+ <div class="dialog-actions">
+ <button id="submitJobButton" value="default">Create</button>
+ </div>
+ </form>
+ </dialog>
+ <div id="toast" class="toast" role="status" aria-live="polite"></div>
+ 
+ <script src="/static/app.js"></script>
+ </body>
+ </html>

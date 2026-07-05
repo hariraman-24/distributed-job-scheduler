@@ -1,0 +1,12 @@
+[project]
+name = "codity-distributed-job-scheduler"
+version = "0.1.0"
+description = "Production-inspired distributed job scheduler with REST APIs, worker runtime, SQLite persistence, and dashboard."
+requires-python = ">=3.11"
+authors = [{ name = "Codity Candidate" }]
+
+[project.scripts]
+scheduler = "scheduler.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
